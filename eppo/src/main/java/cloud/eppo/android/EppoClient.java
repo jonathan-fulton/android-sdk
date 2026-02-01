@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import cloud.eppo.BaseEppoClient;
 import cloud.eppo.IConfigurationStore;
+import cloud.eppo.android.cache.ExpiringAssignmentCache;
 import cloud.eppo.android.cache.LRUAssignmentCache;
 import cloud.eppo.android.exceptions.MissingApiKeyException;
 import cloud.eppo.android.exceptions.MissingApplicationException;
@@ -18,10 +19,12 @@ import cloud.eppo.api.Configuration;
 import cloud.eppo.api.EppoValue;
 import cloud.eppo.api.IAssignmentCache;
 import cloud.eppo.logging.AssignmentLogger;
+import cloud.eppo.logging.BanditLogger;
 import cloud.eppo.ufc.dto.VariationType;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -43,11 +46,13 @@ public class EppoClient extends BaseEppoClient {
       @Deprecated @Nullable String host,
       @Nullable String apiBaseUrl,
       @Nullable AssignmentLogger assignmentLogger,
+      @Nullable BanditLogger banditLogger,
       IConfigurationStore configurationStore,
       boolean isGracefulMode,
       boolean obfuscateConfig,
       @Nullable CompletableFuture<Configuration> initialConfiguration,
-      @Nullable IAssignmentCache assignmentCache) {
+      @Nullable IAssignmentCache assignmentCache,
+      @Nullable IAssignmentCache banditAssignmentCache) {
     super(
         apiKey,
         sdkName,
@@ -55,14 +60,14 @@ public class EppoClient extends BaseEppoClient {
         host,
         apiBaseUrl,
         assignmentLogger,
-        null,
+        banditLogger,
         configurationStore,
         isGracefulMode,
         obfuscateConfig,
-        false,
+        banditLogger != null, // Enable bandit support when a bandit logger is provided
         initialConfiguration,
         assignmentCache,
-        null);
+        banditAssignmentCache);
   }
 
   /**
@@ -137,6 +142,7 @@ public class EppoClient extends BaseEppoClient {
     private final Application application;
     private final String apiKey;
     @Nullable private AssignmentLogger assignmentLogger;
+    @Nullable private BanditLogger banditLogger;
     @Nullable private ConfigurationStore configStore;
     private boolean isGracefulMode = DEFAULT_IS_GRACEFUL_MODE;
     private boolean obfuscateConfig = DEFAULT_OBFUSCATE_CONFIG;
@@ -155,6 +161,10 @@ public class EppoClient extends BaseEppoClient {
 
     // Assignment caching on by default. To disable, call `builder.assignmentCache(null);`
     private IAssignmentCache assignmentCache = new LRUAssignmentCache(100);
+
+    // Bandit assignment caching with 10-minute expiry by default.
+    // To disable, call `builder.banditAssignmentCache(null);`
+    private IAssignmentCache banditAssignmentCache = new ExpiringAssignmentCache(100, 10, TimeUnit.MINUTES);
     @Nullable private Consumer<Configuration> configChangeCallback;
 
     public Builder(@NonNull String apiKey, @NonNull Application application) {
@@ -174,6 +184,19 @@ public class EppoClient extends BaseEppoClient {
 
     public Builder assignmentLogger(AssignmentLogger assignmentLogger) {
       this.assignmentLogger = assignmentLogger;
+      return this;
+    }
+
+    /**
+     * Sets the bandit logger to use for recording bandit action assignments. This is required if
+     * you are using contextual multi-armed bandits. Setting a bandit logger also enables bandit
+     * configuration fetching.
+     *
+     * @param banditLogger the logger to use for recording bandit assignments
+     * @return this Builder instance
+     */
+    public Builder banditLogger(BanditLogger banditLogger) {
+      this.banditLogger = banditLogger;
       return this;
     }
 
@@ -204,6 +227,18 @@ public class EppoClient extends BaseEppoClient {
 
     public Builder assignmentCache(IAssignmentCache assignmentCache) {
       this.assignmentCache = assignmentCache;
+      return this;
+    }
+
+    /**
+     * Sets the cache to use for deduplicating bandit assignment logs. By default, an expiring cache
+     * with a 10-minute TTL is used. To disable caching, pass null.
+     *
+     * @param banditAssignmentCache the cache to use for bandit assignments, or null to disable
+     * @return this Builder instance
+     */
+    public Builder banditAssignmentCache(IAssignmentCache banditAssignmentCache) {
+      this.banditAssignmentCache = banditAssignmentCache;
       return this;
     }
 
@@ -304,11 +339,13 @@ public class EppoClient extends BaseEppoClient {
               host,
               apiBaseUrl,
               assignmentLogger,
+              banditLogger,
               configStore,
               isGracefulMode,
               obfuscateConfig,
               initialConfiguration,
-              assignmentCache);
+              assignmentCache,
+              banditAssignmentCache);
 
       if (configChangeCallback != null) {
         instance.onConfigurationChange(configChangeCallback);
